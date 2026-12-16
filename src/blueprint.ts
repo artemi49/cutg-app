@@ -8,7 +8,7 @@ export const CANVAS_HEIGHT = 1440;
 /** Supersampling: intern in 2× rendern → scharfe Kanten & Text, kein Verpixeln */
 const SCALE = 2;
 const DIVIDER_HEIGHT = 10;
-const PANEL_HEIGHT = (CANVAS_HEIGHT - DIVIDER_HEIGHT) / 2;
+export const PANEL_HEIGHT = (CANVAS_HEIGHT - DIVIDER_HEIGHT) / 2;
 
 const LABEL = {
   fontSize: 28,
@@ -18,17 +18,17 @@ const LABEL = {
 };
 
 export interface ImageTransform {
-  /** -1 (ganz links) … 0 (mittig) … 1 (ganz rechts) */
-  offsetX: number;
-  /** -1 (zeigt unten) … 0 (mittig) … 1 (zeigt oben/Haare) */
-  offsetY: number;
-  /** 1 = cover, >1 = reinzoomen */
+  /** Bildpunkt (0 = linker Rand … 1 = rechter Rand), der in der Panelmitte liegt */
+  cx: number;
+  /** Bildpunkt (0 = oben … 1 = unten), der in der Panelmitte liegt */
+  cy: number;
+  /** 1 = cover, >1 = reinzoomen, <1 = rauszoomen (Blur-Rand) */
   scale: number;
 }
 
 export const DEFAULT_TRANSFORM: ImageTransform = {
-  offsetX: 0,
-  offsetY: 0,
+  cx: 0.5,
+  cy: 0.5,
   scale: 1,
 };
 
@@ -37,6 +37,24 @@ export const MIN_SCALE = 0.4;
 export const MAX_SCALE = 3;
 
 const clampScale = (s: number) => Math.max(MIN_SCALE, Math.min(MAX_SCALE, s));
+
+/** Faktor Bildpixel → Panelpixel bei scale 1 ("cover": Bild füllt das Panel) */
+export function coverScale(img: HTMLImageElement, pw: number, ph: number): number {
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  return Math.max(pw / w, ph / h);
+}
+
+/** Gezeichnete Bildgröße im Panel (logische Pixel) */
+export function drawnSize(
+  img: HTMLImageElement,
+  scale: number,
+  pw = CANVAS_WIDTH,
+  ph = PANEL_HEIGHT
+): { w: number; h: number } {
+  const s = coverScale(img, pw, ph) * clampScale(scale);
+  return { w: (img.naturalWidth || img.width) * s, h: (img.naturalHeight || img.height) * s };
+}
 
 export interface BlueprintTransforms {
   before: ImageTransform;
@@ -56,47 +74,22 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+/** Füllt die Box mittig ("cover") – Grundlage für den Blur-Hintergrund */
 function coverImage(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
   x: number,
   y: number,
   w: number,
-  h: number,
-  transform: ImageTransform = DEFAULT_TRANSFORM
+  h: number
 ) {
-  const { offsetX, offsetY, scale } = transform;
   const imgRatio = img.width / img.height;
   const boxRatio = w / h;
-
-  // Basis-"cover": kleinster Ausschnitt, der die Box füllt
-  let sw: number;
-  let sh: number;
-  if (imgRatio > boxRatio) {
-    sh = img.height;
-    sw = img.height * boxRatio;
-  } else {
-    sw = img.width;
-    sh = img.width / boxRatio;
-  }
-
-  // Zoom: größerer scale → kleinerer Ausschnitt → näher dran
-  const z = Math.max(1, scale);
-  sw /= z;
-  sh /= z;
-
-  // Verschiebung innerhalb des verfügbaren Spielraums
-  const freeX = img.width - sw;
-  const freeY = img.height - sh;
-  // offsetX: -1=links … +1=rechts ; offsetY: +1=oben (Haare) … -1=unten
-  const sx = (freeX / 2) * (1 + clamp(offsetX, -1, 1));
-  const sy = (freeY / 2) * (1 - clamp(offsetY, -1, 1));
-
-  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
-}
-
-function clamp(v: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, v));
+  let sw = img.width;
+  let sh = img.height;
+  if (imgRatio > boxRatio) sw = img.height * boxRatio;
+  else sh = img.width / boxRatio;
+  ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, x, y, w, h);
 }
 
 /**
@@ -169,34 +162,54 @@ function drawPanel(
   py: number,
   pw: number,
   ph: number,
-  transform: ImageTransform
+  transform: ImageTransform,
+  area: Rect
 ) {
-  const f = clampScale(transform.scale);
+  const r = placement(img, transform, pw, ph);
+  const covers =
+    area.x <= 0.5 && area.y <= 0.5 && area.x + area.w >= pw - 0.5 && area.y + area.h >= ph - 0.5;
 
   ctx.save();
   ctx.beginPath();
   ctx.rect(px, py, pw, ph);
   ctx.clip();
 
-  // Blur-Hintergrund nur nötig, wenn das Bild das Panel nicht mehr füllt
-  if (f < 1) {
+  // Blur-Hintergrund nur nötig, wenn das Bild das Panel nicht ganz füllt
+  if (!covers) {
     drawBlurredCover(ctx, img, px, py, pw, ph);
     // leichte Abdunklung für besseren Kontrast zum Vordergrund
     ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
     ctx.fillRect(px, py, pw, ph);
   }
 
-  // Vordergrund: Bild in Cover-Größe × Zoom, mittig + Verschiebung
-  const coverScale = Math.max(pw / img.width, ph / img.height);
-  const dw = img.width * coverScale * f;
-  const dh = img.height * coverScale * f;
-  const slackX = Math.abs(dw - pw) / 2;
-  const slackY = Math.abs(dh - ph) / 2;
-  const dx = px + (pw - dw) / 2 - clamp(transform.offsetX, -1, 1) * slackX;
-  const dy = py + (ph - dh) / 2 + clamp(transform.offsetY, -1, 1) * slackY;
-  ctx.drawImage(img, dx, dy, dw, dh);
+  // Vordergrund nur im gemeinsamen Bereich: oben und unten gleich groß
+  ctx.beginPath();
+  ctx.rect(px + area.x, py + area.y, area.w, area.h);
+  ctx.clip();
+  ctx.drawImage(img, px + r.x, py + r.y, r.w, r.h);
 
   ctx.restore();
+}
+
+interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Wo das Bild im Panel liegt (relativ zur Panel-Ecke, logische Pixel) */
+function placement(img: HTMLImageElement, t: ImageTransform, pw: number, ph: number): Rect {
+  const { w, h } = drawnSize(img, t.scale, pw, ph);
+  return { x: pw / 2 - t.cx * w, y: ph / 2 - t.cy * h, w, h };
+}
+
+function intersect(a: Rect, b: Rect): Rect | null {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const w = Math.min(a.x + a.w, b.x + b.w) - x;
+  const h = Math.min(a.y + a.h, b.y + b.h) - y;
+  return w > 1 && h > 1 ? { x, y, w, h } : null;
 }
 
 function roundRect(
@@ -481,7 +494,14 @@ export function drawBlueprint(
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, width, height);
 
-  drawPanel(ctx, beforeImg, 0, 0, width, PANEL_HEIGHT, transforms.before);
+  // Vorher und Nachher zeigen exakt dieselbe Bildfläche (Schnittmenge beider
+  // Bilder im Panel); außerhalb füllt der Blur-Hintergrund.
+  const panel: Rect = { x: 0, y: 0, w: width, h: PANEL_HEIGHT };
+  const rb = intersect(placement(beforeImg, transforms.before, width, PANEL_HEIGHT), panel);
+  const ra = intersect(placement(afterImg, transforms.after, width, PANEL_HEIGHT), panel);
+  const common = rb && ra ? intersect(rb, ra) : null;
+
+  drawPanel(ctx, beforeImg, 0, 0, width, PANEL_HEIGHT, transforms.before, common ?? rb ?? panel);
 
   ctx.fillStyle = "#000000";
   ctx.fillRect(0, PANEL_HEIGHT, width, DIVIDER_HEIGHT);
@@ -493,7 +513,8 @@ export function drawBlueprint(
     PANEL_HEIGHT + DIVIDER_HEIGHT,
     width,
     PANEL_HEIGHT,
-    transforms.after
+    transforms.after,
+    common ?? ra ?? panel
   );
 
   drawLiquidGlassLabel(

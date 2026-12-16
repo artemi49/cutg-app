@@ -14,13 +14,15 @@ import {
   MAX_SCALE,
   MIN_SCALE,
   PANEL_FRACTION,
+  PANEL_HEIGHT,
   drawBlueprint,
+  drawnSize,
   ensureFonts,
   loadImage,
   saveImage as saveImageRaw,
   saveImages as saveImagesRaw,
 } from "./blueprint";
-import type { ImageTransform } from "./blueprint";
+import type { BlueprintTransforms, ImageTransform } from "./blueprint";
 import {
   DEFAULT_TEXTS,
   GENDERS,
@@ -63,6 +65,17 @@ function saveImages(items: { dataUrl: string; filename: string }[]) {
   if (!items.length) return;
   logEvent("download", items.length, { count: items.length });
   saveImagesRaw(items);
+}
+
+/**
+ * Verschieben: Bild soll das Panel weiter füllen (wie vorher), aber ein
+ * automatisch gesetzter Wert außerhalb dieses Bereichs springt nicht zurück.
+ */
+function panRange(next: number, cur: number, drawn: number, panel: number) {
+  const half = panel / 2 / drawn;
+  const lo = Math.min(half, 1 - half, cur);
+  const hi = Math.max(half, 1 - half, cur);
+  return Math.max(lo, Math.min(hi, next));
 }
 
 const clamp = (v: number, min: number, max: number) =>
@@ -140,7 +153,8 @@ interface AfterResult {
 
 interface EditorHandle {
   save: () => void;
-  getResult: () => { dataUrl: string; filename: string } | null;
+  /** Wartet, bis der automatische Zuschnitt fertig ist */
+  getResult: () => Promise<{ dataUrl: string; filename: string } | null>;
 }
 
 function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void }) {
@@ -622,11 +636,13 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
                   <button
                     type="button"
                     className="btn-secondary text-xs"
-                    onClick={() =>
+                    onClick={async () =>
                       saveImages(
-                        t1EditorRefs.current
-                          .map((r) => r?.getResult())
-                          .filter((x): x is { dataUrl: string; filename: string } => !!x)
+                        (
+                          await Promise.all(
+                            t1EditorRefs.current.map((r) => r?.getResult() ?? null)
+                          )
+                        ).filter((x): x is { dataUrl: string; filename: string } => !!x)
                       )
                     }
                   >
@@ -634,7 +650,7 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
                   </button>
                 </div>
                 <p className="mb-4 text-xs text-ink-faint">
-                  Drag inside a template to reposition · sliders to zoom.
+                  Auto-framed to the face · drag or zoom only to fine-tune.
                 </p>
                 <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
                   {t1Results.map((r, i) => (
@@ -736,7 +752,7 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
                       Before / after template
                     </h2>
                     <p className="mb-4 text-xs text-ink-faint">
-                      Drag inside the template to reposition · sliders to zoom.
+                      Auto-framed to the face · drag or zoom only to fine-tune.
                     </p>
                     <div className="max-w-sm">
                       <TemplateEditor
@@ -998,10 +1014,17 @@ const TemplateEditor = forwardRef<
     labels?: { top: string; bottom: string };
   }
 >(function TemplateEditor({ before, after, config, name, prefix, index, labels }, ref) {
-  const [transforms, setTransforms] = useState<{
-    before: ImageTransform;
-    after: ImageTransform;
-  }>({ before: { ...DEFAULT_TRANSFORM }, after: { ...DEFAULT_TRANSFORM } });
+  const [transforms, setTransforms] = useState<BlueprintTransforms>({
+    before: { ...DEFAULT_TRANSFORM },
+    after: { ...DEFAULT_TRANSFORM },
+  });
+  // Automatischer Zuschnitt: Gesicht finden, Nachher exakt aufs Vorher legen
+  const [auto, setAuto] = useState<BlueprintTransforms | null>(null);
+  const [framing, setFraming] = useState(true);
+  const [noFace, setNoFace] = useState(false);
+  const framingRef = useRef<Promise<void>>(Promise.resolve());
+  const transformsRef = useRef(transforms);
+  transformsRef.current = transforms;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<{ slot: Slot; lastX: number; lastY: number } | null>(null);
 
@@ -1019,18 +1042,50 @@ const TemplateEditor = forwardRef<
   );
 
   useEffect(() => {
+    let cancelled = false;
+    setFraming(true);
+    // Gesichtserkennung erst bei Bedarf laden (hält den Start der Seite klein)
+    framingRef.current = import("./framing")
+      .then(({ autoFrame }) => autoFrame(before, after))
+      .then(
+        (r) => ({ t: { before: r.before, after: r.after }, noFace: !r.found.before && !r.found.after }),
+        // Modul nicht ladbar: mittig wie früher, Hinweis anzeigen
+        () => ({ t: { before: { ...DEFAULT_TRANSFORM }, after: { ...DEFAULT_TRANSFORM } }, noFace: true })
+      )
+      .then(({ t, noFace }) => {
+        if (cancelled) return;
+        transformsRef.current = t;
+        setAuto(t);
+        setTransforms(t);
+        setNoFace(noFace);
+        setFraming(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [before, after]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     drawBlueprint(canvas, before, after, effectiveConfig, transforms);
   }, [before, after, effectiveConfig, transforms]);
 
   const filename = `cutg-${prefix}-${safeName(name)}-${index + 1}.png`;
-  const getResult = () => {
+  const snapshot = () => {
     const canvas = canvasRef.current;
     return canvas ? { dataUrl: canvas.toDataURL("image/png"), filename } : null;
   };
+  const getResult = async () => {
+    await framingRef.current;
+    // Nicht auf Reacts Neuzeichnen warten: mit dem fertigen Zuschnitt frisch rendern
+    const canvas = document.createElement("canvas");
+    drawBlueprint(canvas, before, after, effectiveConfig, transformsRef.current);
+    return { dataUrl: canvas.toDataURL("image/png"), filename };
+  };
   const save = () => {
-    const r = getResult();
+    if (framing) return;
+    const r = snapshot();
     if (r) saveImage(r.dataUrl, r.filename);
   };
 
@@ -1059,15 +1114,17 @@ const TemplateEditor = forwardRef<
     const dy = e.clientY - drag.lastY;
     drag.lastX = e.clientX;
     drag.lastY = e.clientY;
-    const panelH = rect.height * PANEL_FRACTION;
+    const k = CANVAS_WIDTH / rect.width; // Bildschirm- → logische Pixel
+    const img = drag.slot === "before" ? before : after;
     setTransforms((t) => {
       const cur = t[drag.slot];
+      const { w, h } = drawnSize(img, cur.scale);
       return {
         ...t,
         [drag.slot]: {
           ...cur,
-          offsetY: clamp(cur.offsetY + (dy / panelH) * 2, -1, 1),
-          offsetX: clamp(cur.offsetX - (dx / rect.width) * 2, -1, 1),
+          cx: panRange(cur.cx - (dx * k) / w, cur.cx, w, CANVAS_WIDTH),
+          cy: panRange(cur.cy - (dy * k) / h, cur.cy, h, PANEL_HEIGHT),
         },
       };
     });
@@ -1087,7 +1144,7 @@ const TemplateEditor = forwardRef<
   const patch = (slot: Slot, p: Partial<ImageTransform>) =>
     setTransforms((t) => ({ ...t, [slot]: { ...t[slot], ...p } }));
   const reset = (slot: Slot) =>
-    setTransforms((t) => ({ ...t, [slot]: { ...DEFAULT_TRANSFORM } }));
+    setTransforms((t) => ({ ...t, [slot]: { ...(auto?.[slot] ?? DEFAULT_TRANSFORM) } }));
   const stepZoom = (slot: Slot, delta: number) =>
     setTransforms((t) => ({
       ...t,
@@ -1099,22 +1156,35 @@ const TemplateEditor = forwardRef<
 
   return (
     <div className="space-y-2">
-      <canvas
-        ref={canvasRef}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        className="block w-full cursor-grab touch-none rounded-lg border border-paper-border active:cursor-grabbing"
-      />
+      <div className="relative">
+        <canvas
+          ref={canvasRef}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          className={`block w-full cursor-grab touch-none rounded-lg border border-paper-border active:cursor-grabbing ${
+            framing ? "opacity-0" : ""
+          }`}
+        />
+        {framing && (
+          <div className="absolute inset-0 flex items-center justify-center rounded-lg border border-paper-border bg-paper-warm text-xs text-ink-muted">
+            Auto-framing…
+          </div>
+        )}
+      </div>
+      {noFace && (
+        <p className="text-xs text-red-600">No face found – please check the framing.</p>
+      )}
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-sm font-medium text-ink">{name}</span>
         <button
           type="button"
-          className="shrink-0 rounded-lg border border-ink bg-ink px-4 py-2 text-xs font-medium text-white active:bg-neutral-800"
+          className="shrink-0 rounded-lg border border-ink bg-ink px-4 py-2 text-xs font-medium text-white active:bg-neutral-800 disabled:opacity-40"
           onClick={save}
+          disabled={framing}
         >
-          Save
+          {framing ? "Framing…" : "Save"}
         </button>
       </div>
       <div className="space-y-3">
