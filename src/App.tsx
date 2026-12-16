@@ -28,8 +28,10 @@ import {
   GENDERS,
   HAIRCUT_GROUPS_BY_GENDER,
   SUBJECT,
+  TEMPLATE5_CUTS,
   allStyles,
   findStyle,
+  t5Prompt,
 } from "./constants";
 import type {
   BlueprintConfig,
@@ -45,7 +47,7 @@ import VideoTemplate from "./VideoTemplate";
 import VideoTemplate4 from "./VideoTemplate4";
 import { loadResult, logEvent, rpc, signOut, useSession, type Profile } from "./session";
 
-type Mode = "t1" | "t2" | "t3" | "t4";
+type Mode = "t1" | "t2" | "t3" | "t4" | "t5";
 type Slot = "before" | "after";
 type JobStatus = "pending" | "active" | "done" | "error";
 interface Job {
@@ -115,6 +117,14 @@ function imageToApiDataUrl(img: HTMLImageElement, maxDim = 1024): string {
 
 const JOB_STORAGE_KEY = "cutg_active_job";
 
+/** Template 5 im Style-Picker: eine Gruppe, Tooltip/Suche über den vollen Prompt */
+const T5_GROUPS: HairstyleGroup[] = [
+  {
+    group: "Template 5 · men's cuts",
+    cuts: TEMPLATE5_CUTS.map((c) => ({ name: c.name, details: c.prompt })),
+  },
+];
+
 interface ActiveJob {
   id: string;
   mode: Mode;
@@ -174,6 +184,8 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
 
   const [t2, setT2] = useState<{ src: string; img: HTMLImageElement } | null>(null);
   const [t2Styles, setT2Styles] = useState<string[]>([]);
+  // Template 5: gleicher Ablauf wie Template 2 (gleiches Foto), eigene Schnitte
+  const [t5Styles, setT5Styles] = useState<string[]>([]);
   const [t2Result, setT2Result] = useState<{
     beforeAfter: TemplateResult | null;
     afters: AfterResult[];
@@ -267,7 +279,12 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
       items: styles.map((s, i) => ({ idx: i, style: s, status: "pending", error: null })),
     });
     try {
-      const body: Record<string, unknown> = { p_items: items, p_mode: m, p_gender: gender };
+      // Template 5 läuft serverseitig exakt wie Template 2
+      const body: Record<string, unknown> = {
+        p_items: items,
+        p_mode: m === "t5" ? "t2" : m,
+        p_gender: gender,
+      };
       if (sharedImage) body.p_shared_image = sharedImage;
       const jobId = await rpc<string>("mkt_create_job", body);
       const job: ActiveJob = { id: jobId, mode: m, gender, styles };
@@ -327,7 +344,7 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
         try {
           const r = await loadResult(activeJob.id, it.idx);
           if (!r) continue;
-          if (activeJob.mode === "t2" && it.idx > 0) {
+          if ((activeJob.mode === "t2" || activeJob.mode === "t5") && it.idx > 0) {
             setT2Result((prev) => ({
               beforeAfter: prev?.beforeAfter ?? null,
               afters: [...(prev?.afters ?? []), { name: it.style, dataUrl: r.result }],
@@ -428,6 +445,27 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
     startJob("t2", items, t2Styles, img);
   };
 
+  // ---- Template 5 ----
+  const toggleT5Style = (name: string) =>
+    setT5Styles((prev) =>
+      prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]
+    );
+
+  const t5Ready = !!t2 && t5Styles.length > 0 && !busy;
+
+  const runT5 = () => {
+    if (!t5Ready || !t2) return;
+    const img = imageToApiDataUrl(t2.img);
+    const items = t5Styles.map((name, i) => ({
+      idx: i,
+      style: name,
+      prompt: t5Prompt(name)!,
+      // erstes Bild = Vorher/Nachher-Template (hochkant), die anderen = 1:1
+      size: i === 0 ? "1024x1536" : "1024x1024",
+    }));
+    startJob("t5", items, t5Styles, img);
+  };
+
   const downloadAllAfters = (results: AfterResult[]) =>
     saveImages(
       results.map((r, i) => ({
@@ -456,7 +494,7 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
       <main className="mx-auto w-full max-w-5xl flex-1 space-y-8 px-6 py-8">
         <GenderSwitch value={gender} onChange={changeGender} styleCount={styleCount} />
 
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
           <button
             type="button"
             onClick={() => setMode("t1")}
@@ -511,6 +549,20 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
             Template 4
             <span className="mt-0.5 block text-xs font-normal opacity-70">
               report scroll video · no AI
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("t5")}
+            className={`flex-1 rounded-xl border px-4 py-3 text-sm font-semibold transition ${
+              mode === "t5"
+                ? "border-ink bg-ink text-white"
+                : "border-paper-border bg-white text-ink-muted hover:border-ink hover:text-ink"
+            }`}
+          >
+            Template 5
+            <span className="mt-0.5 block text-xs font-normal opacity-70">
+              like Template 2 · 14 new cuts
             </span>
           </button>
         </div>
@@ -669,7 +721,7 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
               </div>
             )}
           </section>
-        ) : mode === "t2" ? (
+        ) : mode === "t2" || mode === "t5" ? (
           <section className="space-y-6">
             <div className="panel p-6">
               <h2 className="text-xs font-medium uppercase tracking-widest text-ink-faint">
@@ -703,18 +755,28 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
 
             <div className="panel p-6">
               <h2 className="text-xs font-medium uppercase tracking-widest text-ink-faint">
-                2 · Pick hairstyles ({t2Styles.length} selected)
+                2 · Pick hairstyles ({(mode === "t5" ? t5Styles : t2Styles).length} selected)
               </h2>
               <p className="mt-2 text-sm text-ink-muted">
                 First style → editable before/after template · the rest → single after images.
               </p>
-              <StylePicker
-                groups={groups}
-                gender={gender}
-                selected={t2Styles}
-                onToggle={toggleT2Style}
-                onClear={() => setT2Styles([])}
-              />
+              {mode === "t5" ? (
+                <StylePicker
+                  groups={T5_GROUPS}
+                  gender={gender}
+                  selected={t5Styles}
+                  onToggle={toggleT5Style}
+                  onClear={() => setT5Styles([])}
+                />
+              ) : (
+                <StylePicker
+                  groups={groups}
+                  gender={gender}
+                  selected={t2Styles}
+                  onToggle={toggleT2Style}
+                  onClear={() => setT2Styles([])}
+                />
+              )}
             </div>
 
             {jobs.length > 0 && <ProgressTracker jobs={jobs} />}
@@ -735,16 +797,17 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
               <button
                 type="button"
                 className="btn-primary w-full py-4 text-sm uppercase tracking-widest"
-                disabled={!t2Ready}
-                onClick={runT2}
+                disabled={mode === "t5" ? !t5Ready : !t2Ready}
+                onClick={mode === "t5" ? runT5 : runT2}
               >
-                {`Generate (${t2Styles.length || 0} image${
-                  t2Styles.length === 1 ? "" : "s"
-                })`}
+                {(() => {
+                  const n = (mode === "t5" ? t5Styles : t2Styles).length;
+                  return `Generate (${n} image${n === 1 ? "" : "s"})`;
+                })()}
               </button>
             )}
 
-            {t2Result && (
+            {t2Result && activeJob?.mode === mode && (
               <div className="space-y-6">
                 {t2Result.beforeAfter && (
                   <div className="panel p-6">
@@ -760,7 +823,7 @@ function MainApp({ profile, onReload }: { profile: Profile; onReload: () => void
                         after={t2Result.beforeAfter.after}
                         config={config}
                         name={t2Result.beforeAfter.name}
-                        prefix="t2"
+                        prefix={mode}
                         index={0}
                       />
                     </div>

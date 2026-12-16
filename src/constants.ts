@@ -473,3 +473,34 @@ export const LANGUAGES: { code: Language; label: string }[] = [
   { code: "es", label: "Español" },
   { code: "it", label: "Italiano" },
 ];
+
+/**
+ * Template 5: feste Männer-Schnitte mit eigenem, vollständigem Prompt
+ * (Ablauf wie Template 2). Texte unverändert von Artemi (17.12.2026).
+ */
+export const T5_REFERENCE_SENTENCE =
+  "Use the attached reference photo only for the haircut shape, length and finish, never for the face.";
+
+const t5 = (look: string) =>
+  `Professional virtual hairstyle try-on. Change only the man's hair to: ${look} ${T5_REFERENCE_SENTENCE} Preserve the same person, face identity, skin texture, facial expression, head shape, clothing, lighting and background. Make the new hairline, volume, color and shadows look natural and photorealistic.`;
+
+export const TEMPLATE5_CUTS: { name: string; prompt: string }[] = [
+  { name: "Mod Cut", prompt: t5("medium-length layered hair with a soft, heavy, shaggy fringe falling over the forehead down to the eyebrows, a rounded mop-like shape, the sides scissor-cut and covering the tops of the ears, matte textured finish, no fade, no undercut, no clipper lines.") },
+  { name: "Warrior Cut", prompt: t5("a choppy, point-cut, messy textured top about 3 inches long with piecey separated strands falling forward, the sides scissor-tapered and left longer with soft natural sideburns, matte dry finish, no skin fade, no undercut, no clipper lines.") },
+  { name: "Fluffy Messy Fringe", prompt: t5("a voluminous, airy, tousled fringe falling forward over the forehead with soft fluffy waves on top, the sides scissor-cut and blending smoothly into the top, soft matte finish, no fade, no undercut, no clipper lines.") },
+  { name: "Curtain Cut (Middle Part)", prompt: t5("medium-length hair with a clean center part and soft curtain bangs framing the face on both sides down to cheekbone level, the sides scissor-cut and covering the ears, light natural finish with soft movement, no fade, no undercut, no clipper lines.") },
+  { name: "Bro Flow", prompt: t5("medium-length hair grown out to the nape, swept back and slightly to the side in loose flowing layers, the sides kept long and tucked back behind the ears, natural soft finish with light movement, no fade, no undercut, no clipper lines.") },
+  { name: "Jordan Barrett Fringe", prompt: t5("a tousled, voluminous fringe swept off to one side across the forehead, a messy textured top with lift at the roots, the sides scissor-cut and left with some length, matte natural finish, no fade, no undercut, no clipper lines.") },
+  { name: "Leon Kennedy Curtains", prompt: t5("a side-swept curtain fringe parted off-center and falling toward one eye, longer layered sides covering the ears and longer hair at the back, smooth soft finish with natural movement, no fade, no undercut, no clipper lines.") },
+  { name: "Korean Comma Hair", prompt: t5("a side-parted fringe that curls inward at the ends in a soft comma shape over the forehead, full rounded volume on top, the sides scissor-cut and lightly tapered close to the head but not shaved, smooth soft finish, no fade, no undercut, no clipper lines.") },
+  { name: "Korean Two Block", prompt: t5("a longer voluminous top swept back and slightly upward, the sides left longer and scissor-cut so the top falls over them in a soft layer, smooth natural finish, no skin fade, no undercut, no clipper lines.") },
+  { name: "Soft Shag / Wolf Cut", prompt: t5("choppy layered medium-length hair with a wispy, piecey fringe, layered volume at the crown, the sides layered and covering the ears, slightly longer at the nape, textured matte finish, no fade, no undercut, no clipper lines.") },
+  { name: "Slick Back (Sigma)", prompt: t5("medium-to-long hair slicked straight back from the forehead with a glossy, controlled pomade finish and visible comb lines, the sides kept long and swept back together with the top, no fade, no undercut, no clipper lines.") },
+  { name: "Chalamet Curls", prompt: t5("medium-length natural curls with defined ringlets and lots of volume on top, curls falling loosely onto the forehead, the curly sides falling around the ears, soft natural shine, no fade, no undercut, no clipper lines.") },
+  { name: "Long Textured Model Hair", prompt: t5("shoulder-length layered waves swept back from the face, long flowing sides tucked behind the ears and falling to the shoulders, natural soft texture with light shine, no fade, no undercut, no clipper lines.") },
+  { name: "Soft Mullet", prompt: t5("wavy layered medium-length hair with a soft fringe over the forehead, the sides layered and covering the ears, the back noticeably longer and falling onto the neck, soft natural texture, no fade, no undercut, no clipper lines.") },
+];
+
+/** Prompt zum Senden: ohne Referenzfoto-Satz, solange kein Referenzbild mitgeht */
+export const t5Prompt = (name: string): string | undefined =>
+  TEMPLATE5_CUTS.find((c) => c.name === name)?.prompt.replace(` ${T5_REFERENCE_SENTENCE}`, "");
